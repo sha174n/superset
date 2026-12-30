@@ -40,7 +40,7 @@ from superset.db_engine_specs.postgres import PostgresEngineSpec
 from superset.db_engine_specs.redshift import RedshiftEngineSpec
 from superset.db_engine_specs.snowflake import SnowflakeEngineSpec
 from superset.errors import ErrorLevel, SupersetErrorType
-from superset.exceptions import OAuth2Error, SupersetErrorException
+from superset.exceptions import OAuth2Error, SupersetErrorException, SupersetParseError
 from superset.models.core import Database
 from superset.sql.parse import SQLStatement, Table
 from superset.sql_lab import (
@@ -2646,6 +2646,30 @@ def test_apply_rls_opaque_read(
 
     rules.clear()
     assert not apply_rls(database, "examples", "public", parsed_statement)
+
+
+def test_apply_rls_unload_parse_error(mocker: MockerFixture) -> None:
+    """
+    Test that ``apply_rls`` fails closed when a quoted ``UNLOAD`` query cannot
+    be parsed, instead of treating it as reading no tables.
+    """
+    database = mocker.MagicMock()
+    database.get_default_catalog.return_value = "examples"
+    database.db_engine_spec = RedshiftEngineSpec
+    get_predicates_for_table = mocker.patch(
+        "superset.utils.rls.get_predicates_for_table",
+        return_value=[],
+    )
+
+    parsed_statement = SQLStatement(
+        "UNLOAD ('SELECT attr, val FROM t1 c, UNPIVOT c.arr[0] AS val AT attr') "
+        "TO 's3://b/p' IAM_ROLE 'r'",
+        RedshiftEngineSpec.engine,
+    )
+
+    with pytest.raises(SupersetParseError):
+        apply_rls(database, "examples", "public", parsed_statement)
+    get_predicates_for_table.assert_not_called()
 
 
 def test_apply_rls_values_rows_excluded_dataset(mocker: MockerFixture) -> None:

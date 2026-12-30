@@ -8430,14 +8430,45 @@ def test_rls_opaque_reads_of_other_statements() -> None:
     [
         pytest.param("UNLOAD foo TO 's3://b/p'", id="no-parenthesis"),
         pytest.param("UNLOAD (a) TO 's3://b/p'", id="no-string-query"),
-        pytest.param("UNLOAD ('SELECT * FROM (') TO 's3://b/p'", id="unparsable"),
     ],
 )
 def test_rls_opaque_reads_of_unload_without_a_query(sql: str) -> None:
     """
-    An ``UNLOAD`` whose body is not a parsable quoted query reports no reads.
+    An ``UNLOAD`` without a quoted query reports no reads.
     """
     assert SQLStatement(sql, "redshift").opaque_reads == set()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param("UNLOAD ('SELECT * FROM (') TO 's3://b/p'", id="syntax-error"),
+        pytest.param(
+            "UNLOAD ('SELECT attr, val FROM t1 c, UNPIVOT c.arr[0] AS val AT attr') "
+            "TO 's3://b/p' IAM_ROLE 'r'",
+            id="partiql-unpivot",
+        ),
+        pytest.param(
+            "UNLOAD ('EXPLAIN SELECT * FROM t1') TO 's3://b/p'",
+            id="command-fallback",
+        ),
+    ],
+)
+def test_rls_opaque_reads_of_unparsable_unload_query(sql: str) -> None:
+    """
+    A quoted ``UNLOAD`` query that cannot be parsed fails closed rather than
+    reporting no reads.
+    """
+    statement = SQLStatement(sql, "redshift")
+    with pytest.raises(SupersetParseError):
+        _ = statement.opaque_reads
+    with pytest.raises(SupersetParseError):
+        statement.apply_rls(
+            None,
+            None,
+            {Table("other"): [parse_one("r = 1")]},
+            RLSMethod.AS_PREDICATE,
+        )
 
 
 @pytest.mark.parametrize(

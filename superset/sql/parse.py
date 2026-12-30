@@ -2587,8 +2587,9 @@ class SQLStatement(BaseSQLStatement[exp.Expression]):
 
         That is the table of ``COPY <table> [(columns)] TO ...`` and the tables
         read by the query ``UNLOAD ('<query>') TO ...`` keeps as a string literal,
-        parsed on its own (nothing is found when it doesn't parse). These nodes are
-        not part of the statement's tree, so they must not be rewritten.
+        parsed on its own (raising ``SupersetParseError`` when a quoted query
+        cannot be parsed). These nodes are not part of the statement's tree, so
+        they must not be rewritten.
         """
         parsed = self._parsed
         if isinstance(parsed, exp.Copy) and parsed.args.get("kind") is False:
@@ -2600,17 +2601,20 @@ class SQLStatement(BaseSQLStatement[exp.Expression]):
         if self._command_head() == "UNLOAD" and isinstance(
             body := parsed.expression, exp.Literal
         ):
-            try:
-                tokens = Dialect.get_or_raise(self._dialect).tokenize(body.name)
-                if (
-                    len(tokens) < 2
-                    or tokens[0].token_type != TokenType.L_PAREN
-                    or tokens[1].token_type != TokenType.STRING
-                ):
-                    return []
-                query = sqlglot.parse_one(tokens[1].text, dialect=self._dialect)
-            except Exception:  # pylint: disable=broad-except
+            tokens = Dialect.get_or_raise(self._dialect).tokenize(body.name)
+            if (
+                len(tokens) < 2
+                or tokens[0].token_type != TokenType.L_PAREN
+                or tokens[1].token_type != TokenType.STRING
+            ):
                 return []
+            query = self._parse_statement(tokens[1].text, self.engine)
+            if isinstance(query, exp.Command):
+                raise SupersetParseError(
+                    tokens[1].text,
+                    self.engine,
+                    message="Unable to parse query",
+                )
             return _find_table_sources(
                 query,
                 self._dialect,
