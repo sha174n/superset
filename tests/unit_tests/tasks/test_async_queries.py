@@ -32,6 +32,7 @@ from superset.exceptions import (
     InvalidPostProcessingError,
     QueryObjectValidationError,
     QueryObjectValidationMessage,
+    SupersetSecurityException,
 )
 from superset.tasks.utils import error_update
 from tests.conftest import with_config
@@ -269,11 +270,46 @@ def test_failed_non_totals_sql_query_preserves_readback(
     task_context.update_task.assert_called_once_with(
         payload={"cache_key": "failed-sql-key"}, immediate=True
     )
-    query_context.raise_for_access.assert_not_called()
+    query_context.raise_for_access.assert_called_once_with()
     assert (
         query_context.get_df_payload_result.return_value.payload["errors"][0]["message"]
         == "Friendly engine error"
     )
+
+
+@pytest.mark.usefixtures("skip_async_query_event")
+@pytest.mark.parametrize(
+    "principal", [{"user_id": 7}, {"guest_token": {"user": {"username": "guest"}}}]
+)
+def test_execute_chart_query_reauthorizes_before_running(
+    mocker: MockerFixture, principal: dict[str, Any]
+) -> None:
+    """A query whose access was withdrawn while the task was queued must not run.
+
+    The datasource and its row filters are resolved at pickup, so the worker
+    re-runs ``raise_for_access`` for the identity it acts as before executing.
+    When that check fails, the query is not run.
+    """
+    from superset.tasks.async_queries import execute_chart_query
+
+    query_context: mock.MagicMock = mocker.MagicMock()
+    query_context.datasource.type = "table"
+    query_context.queries = [mocker.MagicMock()]
+    query_context.raise_for_access.side_effect = SupersetSecurityException(
+        mocker.MagicMock()
+    )
+    mocker.patch("superset.tasks.async_queries._resolve_user")
+    mocker.patch("superset.tasks.async_queries.override_user")
+    mocker.patch("superset.tasks.async_queries.get_context")
+    mocker.patch(
+        "superset.tasks.async_queries.load_serialized_query", return_value=query_context
+    )
+
+    with pytest.raises(SupersetSecurityException):
+        execute_chart_query.func(_serialized_query(), **principal)
+
+    query_context.raise_for_access.assert_called_once_with()
+    query_context.get_df_payload_result.assert_not_called()
 
 
 @pytest.mark.parametrize("validation_failure", [False, True])
@@ -811,6 +847,7 @@ def test_execute_semantic_query_refuses_disabled_worker(
     mocker.patch("superset.tasks.async_queries.override_user")
     mocker.patch("superset.tasks.async_queries.get_context")
     mocker.patch("superset.common.query_context.QueryContext.get_df_payload_result")
+    mocker.patch("superset.common.query_context.QueryContext.raise_for_access")
     lookup: mock.MagicMock = mocker.patch("superset.daos.datasource.db.session.query")
     execute: mock.MagicMock = mocker.patch(
         "superset.semantic_layers.models.SemanticView.get_query_result"

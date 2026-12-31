@@ -559,6 +559,12 @@ def execute_chart_query(
         # Floor the result-cache TTL: async caches the result for a follow-up
         # request to read back (see get_cache_timeout).
         query_context.is_async_execution = True
+        # The datasource and its row filters are resolved here, at pickup, which
+        # may be long after the submitting request was authorized. Re-run the
+        # access check against the identity the task runs as before executing, as
+        # the Excel-export and cache-warmup workers already do, so a query whose
+        # access was withdrawn while the task was queued does not run.
+        query_context.raise_for_access()
         query_obj = query_context.queries[0]
         # Stamp this query with the executing task's UUID as its forced-refresh
         # nonce. A forced async refresh recomputes and records a marker keyed by

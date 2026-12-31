@@ -503,6 +503,40 @@ def test_raise_for_access_guest_user_tampered_id(
         sm.raise_for_access(query_context=query_context)
 
 
+def test_raise_for_access_guest_user_async_execution_skips_payload_compare(
+    mocker: MockerFixture,
+    app_context: None,
+) -> None:
+    """
+    A worker re-check (``is_async_execution``) holds a single normalized query that
+    was already compared to the saved chart at submit time and no longer lines up
+    positionally, so the guest payload comparison is skipped there. The datasource
+    access check still runs, so a withdrawn grant is refused.
+    """
+    sm = SupersetSecurityManager(appbuilder)
+    mocker.patch.object(sm, "is_guest_user", return_value=True)
+    mocker.patch.object(sm, "raise_for_unsupported_guest_rls")
+    mocker.patch.object(sm, "get_current_guest_user_if_guest", return_value=None)
+    mocker.patch("superset.security.manager.query_context_modified", return_value=True)
+    has_access = mocker.patch.object(sm, "has_datasource_access", return_value=True)
+
+    query_context = mocker.MagicMock(form_data={}, is_async_execution=True)
+
+    # Payload comparison skipped and datasource access granted: no error.
+    sm.raise_for_access(query_context=query_context)
+
+    # Datasource access is still enforced in the worker.
+    has_access.return_value = False
+    with pytest.raises(SupersetSecurityException):
+        sm.raise_for_access(query_context=query_context)
+
+    # Without the worker flag, a modified payload is still rejected.
+    has_access.return_value = True
+    query_context.is_async_execution = False
+    with pytest.raises(SupersetSecurityException):
+        sm.raise_for_access(query_context=query_context)
+
+
 def test_raise_for_access_guest_user_tampered_form_data_metrics(
     mocker: MockerFixture,
     app_context: None,

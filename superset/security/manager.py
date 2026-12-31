@@ -8238,9 +8238,15 @@ class SupersetSecurityManager(  # pylint: disable=too-many-public-methods
 
         # Guest users MUST not modify the payload so it's requesting a
         # different chart or different ad-hoc metrics from what's saved.
+        # This comparison matches queries by position against the saved chart and
+        # already ran at submit time. A worker re-check (``is_async_execution``,
+        # which only the worker sets and a request cannot supply) holds a single
+        # normalized query that no longer lines up positionally, so skip just this
+        # comparison there; the datasource access check below still runs.
         if (
             query_context
             and self.is_guest_user()
+            and getattr(query_context, "is_async_execution", False) is not True
             and query_context_modified(query_context)
         ):
             raise SupersetSecurityException(
