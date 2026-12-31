@@ -473,14 +473,17 @@ def rename_database_in_permissions(database: Database, old_database_name: str) -
 
     Schema and catalog permission names, and the ``schema_perm``/``catalog_perm``
     of the datasets and charts, embed the database name. The rename hook of the
-    database model rewrites the database and dataset permissions only, since
-    listing the schemas needs a connection (see ``SyncPermissionsCommand`` for
-    the API rename). This works from what is stored instead, so a caller that
-    keeps permissions and assets in one transaction, like an import, needs no
-    live connection.
+    database model rewrites the database and dataset permissions only. This reads
+    the stored permissions and assets rather than the live server, so it works
+    without a connection and also reaches catalog-less datasets and any schema or
+    catalog the server does not list -- the cases ``SyncPermissionsCommand`` (the
+    API rename's sync) misses. Both the import path and the API rename use it, so
+    a caller that keeps permissions and assets in one transaction needs no live
+    connection.
 
-    Run it before ``add_permissions()`` so a grant on the previous name is renamed
-    rather than left behind next to a new, ungranted permission.
+    Run it before ``add_permissions()`` or ``SyncPermissionsCommand`` so a grant on
+    the previous name is renamed rather than left behind next to a new, ungranted
+    permission.
     """
     # pylint: disable=import-outside-toplevel
     from superset.connectors.sqla.models import SqlaTable
@@ -507,12 +510,15 @@ def rename_database_in_permissions(database: Database, old_database_name: str) -
         )
         .all()
     )
-    # Other database names can extend the same bracket-delimited prefix.
+    # Other database names can extend the same bracket-delimited prefix, or match
+    # it in everything but case (``LIKE`` is case-insensitive on SQLite, so the
+    # prefix filter above would otherwise pull in another database's grants and
+    # rename them under this one).
     foreign_prefixes = [
         f"[{name}]."
         for (name,) in db.session.query(Database.database_name).filter(
             Database.id != database.id,
-            Database.database_name.startswith(
+            (Database.database_name + "].").startswith(
                 f"{old_database_name}].", autoescape=True
             ),
         )

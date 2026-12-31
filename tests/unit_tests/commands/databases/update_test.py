@@ -39,6 +39,18 @@ from tests.conftest import with_config
 from tests.unit_tests.commands.databases.conftest import oauth2_client_info
 
 
+@pytest.fixture(autouse=True)
+def rename_permissions(mocker: MockerFixture) -> MagicMock:
+    """
+    Keep the stored-row permission rename away from the mocked databases of this
+    module; its real behavior is exercised against a session in
+    ``update_rename_test.py``.
+    """
+    return mocker.patch(
+        "superset.commands.database.update.rename_database_in_permissions"
+    )
+
+
 def test_update_with_catalog(
     mocker: MockerFixture,
     database_with_catalog: MagicMock,
@@ -186,25 +198,17 @@ def test_update_without_catalog(
     )
 
 
-def test_rename_with_catalog(
+def test_rename(
     mocker: MockerFixture,
     database_with_catalog: MagicMock,
+    rename_permissions: MagicMock,
 ) -> None:
     """
-    Test that permissions are renamed correctly.
-
-    In this test, the database has two catalogs with two schemas each:
-
-        - catalog1
-            - schema1
-            - schema2
-        - catalog2
-            - schema3
-            - schema4
-
-    When update is called, only `catalog2.schema3` has permissions associated with it,
-    so `catalog1.*` and `catalog2.schema4` are added. Additionally, the database has
-    been renamed from `my_db` to `my_other_db`.
+    On a rename, the update rewrites the name-based permissions itself, from the
+    stored rows, and no longer hands the previous name to the sync. The sync works
+    only from what the live server lists, so it would miss catalog-less datasets,
+    the two-part permission and any unlisted schema or catalog, and it can be
+    skipped altogether.
     """
     original_database = mocker.MagicMock()
     original_database.database_name = "my_db"
@@ -212,203 +216,15 @@ def test_rename_with_catalog(
     database_dao.find_by_id.return_value = original_database
     database_with_catalog.database_name = "my_other_db"
     database_dao.update.return_value = database_with_catalog
-    sync_db_perms_dao = mocker.patch(
-        "superset.commands.database.sync_permissions.DatabaseDAO"
-    )
-    sync_db_perms_dao.find_by_id.return_value = database_with_catalog
-    mocker.patch("superset.commands.database.update.get_username")
-    mocker.patch("superset.security_manager.get_user_by_username")
-
-    dataset = mocker.MagicMock()
-    chart = mocker.MagicMock()
-    sync_db_perms_dao.get_datasets.return_value = [dataset]
-    dataset_dao = mocker.patch("superset.commands.database.sync_permissions.DatasetDAO")
-    dataset_dao.get_charts_for_datasets.return_value = [chart]
-
-    find_permission_view_menu = mocker.patch.object(
-        security_manager,
-        "find_permission_view_menu",
-    )
-    catalog2_pvm = mocker.MagicMock()
-    catalog2_pvm.view_menu.name = "[my_db].[catalog2]"
-    catalog2_schema3_pvm = mocker.MagicMock()
-    catalog2_schema3_pvm.view_menu.name = "[my_db].[catalog2].[schema3]"
-    find_permission_view_menu.side_effect = [
-        # these are called when adding the permissions:
-        None,  # first catalog is new
-        "[my_db].[catalog2]",  # second catalog already exists
-        "[my_db].[catalog2].[schema3]",  # first schema already exists
-        None,  # second schema is new
-        # these are called when renaming the permissions:
-        catalog2_pvm,  # old [my_db].[catalog2]
-        catalog2_schema3_pvm,  # old [my_db].[catalog2].[schema3]
-        None,  # [my_db].[catalog2].[schema4] doesn't exist
-    ]
-    add_pvm = mocker.patch("superset.commands.database.sync_permissions.add_pvm")
-    rename_pvm = mocker.patch(
-        "superset.commands.database.sync_permissions.rename_permission_view_menu"
-    )
+    get_username = mocker.patch("superset.commands.database.update.get_username")
+    sync = mocker.patch("superset.commands.database.update.SyncPermissionsCommand")
 
     UpdateDatabaseCommand(1, {}).run()
 
-    add_pvm.assert_has_calls(
-        [
-            # first catalog is added with all schemas with the new DB name
-            mocker.call(
-                db.session,
-                security_manager,
-                "catalog_access",
-                "[my_other_db].[catalog1]",
-            ),
-            mocker.call(
-                db.session,
-                security_manager,
-                "schema_access",
-                "[my_other_db].[catalog1].[schema1]",
-            ),
-            mocker.call(
-                db.session,
-                security_manager,
-                "schema_access",
-                "[my_other_db].[catalog1].[schema2]",
-            ),
-            # second catalog already exists, only `schema4` is added
-            mocker.call(
-                db.session,
-                security_manager,
-                "schema_access",
-                f"[{database_with_catalog.name}].[catalog2].[schema4]",
-            ),
-        ],
+    rename_permissions.assert_called_once_with(database_with_catalog, "my_db")
+    sync.assert_called_once_with(
+        1, get_username.return_value, db_connection=database_with_catalog
     )
-
-    assert rename_pvm.call_args_list == [
-        mocker.call(catalog2_pvm, f"[{database_with_catalog.name}].[catalog2]"),
-        mocker.call(
-            catalog2_schema3_pvm,
-            f"[{database_with_catalog.name}].[catalog2].[schema3]",
-        ),
-    ]
-
-    assert dataset.catalog_perm == f"[{database_with_catalog.name}].[catalog2]"
-    assert dataset.schema_perm == f"[{database_with_catalog.name}].[catalog2].[schema4]"
-    assert chart.catalog_perm == f"[{database_with_catalog.name}].[catalog2]"
-    assert chart.schema_perm == f"[{database_with_catalog.name}].[catalog2].[schema4]"
-
-
-def test_rename_without_catalog(
-    mocker: MockerFixture,
-    database_without_catalog: MockerFixture,
-) -> None:
-    """
-    Test that permissions are renamed correctly.
-
-    In this test, the database has no catalogs and two schemas:
-
-        - schema1
-        - schema2
-
-    When update is called, only `schema2` has permissions associated with it, so `schema1`
-    is added. Additionally, the database has been renamed from `my_db` to `my_other_db`.
-    """  # noqa: E501
-    database_dao = mocker.patch("superset.commands.database.update.DatabaseDAO")
-    original_database = mocker.MagicMock()
-    original_database.database_name = "my_db"
-    database_without_catalog.database_name = "my_other_db"
-    database_dao.update.return_value = database_without_catalog
-    database_dao.find_by_id.return_value = original_database
-    sync_db_perms_dao = mocker.patch(
-        "superset.commands.database.sync_permissions.DatabaseDAO"
-    )
-    sync_db_perms_dao.find_by_id.return_value = database_without_catalog
-    sync_db_perms_dao.get_datasets.return_value = []
-    mocker.patch("superset.commands.database.update.get_username")
-    mocker.patch("superset.security_manager.get_user_by_username")
-
-    find_permission_view_menu = mocker.patch.object(
-        security_manager,
-        "find_permission_view_menu",
-    )
-    schema2_pvm = mocker.MagicMock()
-    schema2_pvm.view_menu.name = "[my_db].[schema2]"
-    find_permission_view_menu.side_effect = [
-        None,  # schema1 has no permissions
-        "[my_db].[schema2]",  # second schema already exists
-        None,  # [my_db].[schema1] doesn't exist
-        schema2_pvm,  # old [my_db].[schema2]
-    ]
-    add_pvm = mocker.patch("superset.commands.database.sync_permissions.add_pvm")
-
-    rename_pvm = mocker.patch(
-        "superset.commands.database.sync_permissions.rename_permission_view_menu"
-    )
-
-    UpdateDatabaseCommand(1, {}).run()
-
-    add_pvm.assert_called_with(
-        db.session,
-        security_manager,
-        "schema_access",
-        f"[{database_without_catalog.name}].[schema1]",
-    )
-
-    rename_pvm.assert_called_once_with(
-        schema2_pvm, f"[{database_without_catalog.name}].[schema2]"
-    )
-
-
-def test_rename_without_catalog_with_assets(
-    mocker: MockerFixture,
-    database_without_catalog: MockerFixture,
-) -> None:
-    """
-    Test that permissions are renamed correctly when the DB connection does not support
-    catalogs, and it has assets associated with it.
-    """
-    database_dao = mocker.patch("superset.commands.database.update.DatabaseDAO")
-    original_database = mocker.MagicMock()
-    original_database.database_name = "my_db"
-    database_without_catalog.database_name = "my_other_db"
-    database_without_catalog.get_all_schema_names.return_value = ["schema1"]
-    database_dao.update.return_value = database_without_catalog
-    database_dao.find_by_id.return_value = original_database
-    sync_db_perms_dao = mocker.patch(
-        "superset.commands.database.sync_permissions.DatabaseDAO"
-    )
-    sync_db_perms_dao.find_by_id.return_value = database_without_catalog
-    mocker.patch("superset.commands.database.update.get_username")
-    mocker.patch("superset.security_manager.get_user_by_username")
-
-    dataset = mocker.MagicMock()
-    chart = mocker.MagicMock()
-    sync_db_perms_dao.get_datasets.return_value = [dataset]
-    dataset_dao = mocker.patch("superset.commands.database.sync_permissions.DatasetDAO")
-    dataset_dao.get_charts_for_datasets.return_value = [chart]
-
-    find_permission_view_menu = mocker.patch.object(
-        security_manager,
-        "find_permission_view_menu",
-    )
-    schema_pvm = mocker.MagicMock()
-    schema_pvm.view_menu.name = "[my_db].[schema1]"
-    find_permission_view_menu.side_effect = [
-        "[my_db].[schema1]",
-        schema_pvm,
-    ]
-
-    rename_pvm = mocker.patch(
-        "superset.commands.database.sync_permissions.rename_permission_view_menu"
-    )
-
-    UpdateDatabaseCommand(1, {}).run()
-
-    rename_pvm.assert_called_once_with(
-        schema_pvm, f"[{database_without_catalog.name}].[schema1]"
-    )
-    assert dataset.schema_perm == f"[{database_without_catalog.name}].[schema1]"
-    assert dataset.catalog_perm is None
-    assert chart.catalog_perm is None
-    assert chart.schema_perm == f"[{database_without_catalog.name}].[schema1]"
 
 
 def test_update_duplicate_name_raises_validation_error(

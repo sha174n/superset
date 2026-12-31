@@ -40,6 +40,7 @@ from superset.commands.database.utils import (
     encrypted_extra_secrets_reused,
     engine_params_changed,
     oauth2_endpoint_rebind_unsafe,
+    rename_database_in_permissions,
     ssh_tunnel_rebind_unsafe,
     uri_identity_changed,
 )
@@ -134,14 +135,21 @@ class UpdateDatabaseCommand(BaseCommand):
         ):
             self._update_catalog_attribute(self._model.id, new_catalog)
 
-        # if the database name changed we need to update any existing permissions,
-        # since they're name based
+        # If the database name changed, the name-based permissions and the
+        # schema_perm/catalog_perm of its datasets and charts must be rewritten to
+        # match. Do it here, from the stored permissions and assets, within this
+        # transaction, so every one of them is covered: the sync below rewrites
+        # only the (catalog, schema) pairs the live server lists, which leaves out
+        # catalog-less datasets, the two-part [db].[schema] permission and any
+        # schema or catalog the server does not list, and it is skipped altogether
+        # when the connection is unreachable or a required OAuth2 token is absent.
+        rename_database_in_permissions(database, original_database_name)
+
         try:
             current_username = get_username()
             SyncPermissionsCommand(
                 self._model_id,
                 current_username,
-                old_db_connection_name=original_database_name,
                 db_connection=database,
             ).run()
         except (OAuth2RedirectError, MissingOAuth2TokenError):
