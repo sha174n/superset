@@ -981,8 +981,11 @@ def validate_template_context(
     engine: str | None, context: dict[str, Any]
 ) -> dict[str, Any]:
     if engine and engine in context:
-        # validate engine context separately to allow for engine-specific methods
-        engine_context = validate_context_types(context.pop(engine))
+        # validate engine context separately to allow for engine-specific methods,
+        # on a per-render shallow copy so that whatever a template does to it ends
+        # with that render and never carries into a later render on the same
+        # processor (the dataset SQL and the RLS clauses that render after it)
+        engine_context = validate_context_types(dict(context.pop(engine)))
         valid_context = validate_context_types(context)
         valid_context[engine] = engine_context
         return valid_context
@@ -1210,8 +1213,7 @@ def _discovery_value(value: Any) -> Any:
     """Keep plain data and request-only filter readers; stub everything else.
 
     A value mixing data with callables, such as the engine macro namespace, is
-    stubbed whole: execution keeps that namespace across renders, so a template
-    can change it, and only plain data is copied fresh for every render.
+    stubbed whole instead of being searched for the callables nested inside it.
     """
     if _is_plain_data(value):
         return copy.deepcopy(value)
@@ -1641,9 +1643,13 @@ class JinjaTemplateProcessor(BaseTemplateProcessor):
         # The `metric` filter needs the env and full context to expand other
         # filters. Bind them through a closure rather than positional args so the
         # template environment is not reachable via the macro's public
-        # ``partial.args`` from inside a template.
+        # ``partial.args`` from inside a template. Each call hands the definition a
+        # freshly built, validated context, as for any other render, rather than the
+        # processor's own mutable ``_context``.
         def metric_with_context(metric_key: str, dataset_id: int | None = None) -> str:
-            return metric_macro(self.env, self._context, metric_key, dataset_id)
+            return metric_macro(
+                self.env, self.get_template_context(), metric_key, dataset_id
+            )
 
         self._context["metric"] = partial(safe_proxy, metric_with_context)
 

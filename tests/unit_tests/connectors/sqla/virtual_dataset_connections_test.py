@@ -4170,11 +4170,11 @@ def test_composed_template_parameter_subquery_cache_keys_are_user_scoped(
 
 @pytest.mark.parametrize("static_schema_datasource", [SqlaTable], indirect=True)
 @with_feature_flags(ALLOW_ADHOC_SUBQUERY=True, ENABLE_TEMPLATE_PROCESSING=True)
-def test_engine_namespace_state_across_renders_is_viewer_scoped(
+def test_engine_namespace_state_does_not_carry_across_renders(
     static_schema_datasource: tuple[SqlaTable | Query, MagicMock],
     mocker: MockerFixture,
 ) -> None:
-    """Execution renders an adhoc column twice on one processor; a template can
+    """Execution renders an adhoc column twice on one processor; a template cannot
     leave state in the engine macro namespace between those renders."""
     from flask import g
     from flask_appbuilder.security.sqla.models import User
@@ -4191,7 +4191,7 @@ def test_engine_namespace_state_across_renders_is_viewer_scoped(
             {
                 "sqlExpression": "{% if presto.seen is defined %}"
                 "(SELECT MAX(col1) FROM physical){% else %}"
-                "0{{ presto.update({'seen': 1}) or '' }}{% endif %}",
+                "col1 * 0{{ presto.update({'seen': 1}) or '' }}{% endif %}",
                 "label": "axis",
             }
         ],
@@ -4209,7 +4209,7 @@ def test_engine_namespace_state_across_renders_is_viewer_scoped(
         extra_keys = virtual.get_extra_cache_keys(query.to_dict())
         assert extra_keys == [f"rls-predicate-parse-failed-for-user-{user_id}"]
         keys.append(query.cache_key(extra_cache_keys=extra_keys))
-    assert rows == [[1], [2]]
+    assert rows == [[0], [0]]
     assert keys[0] != keys[1]
 
 

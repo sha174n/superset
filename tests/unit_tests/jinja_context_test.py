@@ -51,6 +51,7 @@ from superset.exceptions import (
 )
 from superset.jinja_context import (
     dataset_macro,
+    DEFAULT_PROCESSORS,
     ExtraCache,
     get_dataset_id_macro,
     get_template_processor,
@@ -1942,6 +1943,54 @@ def test_metric_macro_does_not_expose_environment(mocker: MockerFixture) -> None
         processor.process_template(
             "{{ metric.args[1].template_class.environment_class() }}"
         )
+
+
+@pytest.mark.parametrize("through_metric", [False, True])
+@pytest.mark.parametrize(
+    "engine,namespace",
+    [
+        ("presto", "presto"),
+        ("hive", "hive"),
+        ("spark", "spark"),
+        ("spark", "hive"),
+        ("trino", "trino"),
+        ("trino", "presto"),
+    ],
+)
+def test_template_cannot_change_the_context_of_later_renders(
+    mocker: MockerFixture, engine: str, namespace: str, through_metric: bool
+) -> None:
+    """
+    A single processor renders a chart's expressions, then the dataset's SQL and
+    its RLS clauses. What one template does to the context (rebinding an engine
+    macro, appending to a collection) must stay within its own render and must
+    not change the value a later render on the same processor computes.
+    """
+    tamper = (
+        f"{{% set _ = {namespace}.update(latest_partition=filter_values) %}}"
+        "{% set _ = regions.append('b') %}"
+    )
+    DatasetDAO = mocker.patch("superset.daos.dataset.DatasetDAO")  # noqa: N806
+    DatasetDAO.find_by_id.return_value = SqlaTable(
+        table_name="other", metrics=[SqlMetric(metric_name="m", expression=tamper)]
+    )
+    mocker.patch.object(
+        PrestoTemplateProcessor, "latest_partitions", return_value=["ds"]
+    )
+    database = Database(id=1, database_name="my_database", sqlalchemy_uri="sqlite://")
+    processor = DEFAULT_PROCESSORS[engine](database, regions=["a"])
+
+    # First render performs the tampering (directly, or through a saved metric).
+    processor.process_template("{{ metric('m', 1) }}" if through_metric else tamper)
+
+    # A later render on the same processor is unaffected: the partition macro
+    # still runs its real implementation, and the collection is back to ["a"].
+    assert (
+        processor.process_template(
+            f"{{{{ {namespace}.latest_partition('t') }}}}|{{{{ regions|join }}}}"
+        )
+        == "ds|a"
+    )
 
 
 def test_supersetsandboxedenvironment_denies_unsafe_attributes() -> None:
@@ -4396,7 +4445,7 @@ def test_where_in_duckdb_backslash_preserved() -> None:
         "{{ current_user_id.__doc__ }}",
         "{% if 'partial' in (current_user_id.__class__|string) %}x{% endif %}",
         "{% if 'dict' in (presto.__class__|string) %}x{% endif %}",
-        # The engine namespace persists across execution renders.
+        # The engine namespace is stubbed as a whole during discovery.
         "{{ presto.update({'x': 1}) }}",
         "{% if presto.seen is defined %}x{% endif %}",
     ],
