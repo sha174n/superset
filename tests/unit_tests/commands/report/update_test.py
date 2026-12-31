@@ -24,6 +24,7 @@ from unittest.mock import Mock, patch
 import pytest
 from pytest_mock import MockerFixture
 from sqlalchemy.exc import IntegrityError, PendingRollbackError
+from sqlalchemy.orm import Session
 
 from superset.commands.report.exceptions import (
     ReportScheduleForbiddenError,
@@ -1180,3 +1181,141 @@ def test_reenable_ignores_the_old_dashboard_of_a_report_already_on_a_chart(
     model.chart_id = 7
     _setup_mocks(mocker, model)
     UpdateReportScheduleCommand(model_id=1, data={"active": True}).validate()
+
+
+# --- changed_by is the schedule's executor identity: only an edit moves it ---
+#
+# The EDITOR/MODIFIER executors resolve who an alert or report runs as from its
+# ``changed_by`` audit column. ``ReportSchedule`` no longer stamps that column on
+# every write, so an incidental write (a dashboard save that deactivates the
+# report, a user deletion, execution bookkeeping) can no longer hand a
+# lower-privileged author the identity of whoever happened to touch the row.
+
+
+def _persisted_schedule(session: "Session") -> "tuple[Any, Any, Any]":
+    from flask_appbuilder.security.sqla.models import User
+
+    from superset.reports.models import ReportSchedule
+    from superset.utils.core import override_user
+
+    ReportSchedule.metadata.create_all(session.get_bind())
+    author = User(first_name="a", last_name="a", username="author", email="a@a.org")
+    other = User(first_name="o", last_name="o", username="other", email="o@a.org")
+    session.add_all([author, other])
+    session.flush()
+    with override_user(author):
+        schedule = ReportSchedule(
+            type=ReportScheduleType.REPORT, name="r", crontab="0 9 * * *"
+        )
+        session.add(schedule)
+        session.flush()
+    # The insert default still records the creating user.
+    assert schedule.changed_by_fk == author.id
+    return schedule, author, other
+
+
+@pytest.mark.parametrize("anonymous", [False, True])
+def test_side_effect_write_keeps_changed_by(
+    app_context: None, session: "Session", anonymous: bool
+) -> None:
+    """A deactivation written while another user saves a dashboard, or a write
+    made without a user, must not move the schedule's executor identity."""
+    from superset.daos.report import ReportScheduleDAO
+    from superset.utils.core import override_user
+
+    schedule, author, other = _persisted_schedule(session)
+
+    with override_user(None if anonymous else other):
+        # This is exactly what UpdateDashboardCommand._deactivate_reports issues
+        # when a tab or filter a report points at is removed.
+        ReportScheduleDAO.update(schedule, {"active": False})
+        session.flush()
+
+    session.refresh(schedule)
+    assert schedule.active is False
+    assert schedule.changed_by == author
+
+
+def _stub_all_validators(mocker: MockerFixture) -> None:
+    for name in (
+        "validate_chart_dashboard",
+        "validate_report_frequency",
+        "validate_alert_query",
+        "_validate_executors",
+        "_validate_attachment_executor",
+        "validate_executor_target_access",
+        "validate_report_format",
+        "validate_recipients_policy",
+        "validate_teams_recipients",
+    ):
+        mocker.patch.object(UpdateReportScheduleCommand, name)
+    mocker.patch(
+        "superset.commands.report.update.security_manager.raise_for_editorship"
+    )
+    mocker.patch("superset.commands.report.update.compute_subjects")
+    mocker.patch(
+        "superset.commands.report.update.is_feature_enabled", return_value=False
+    )
+
+
+@pytest.mark.parametrize(
+    "data, takes_over",
+    [
+        ({"active": False}, False),
+        ({"active": True}, False),
+        ({"report_format": "CSV"}, True),
+        ({"crontab": "0 10 * * *"}, True),
+    ],
+)
+def test_only_an_edit_moves_changed_by(
+    app_context: None,
+    session: "Session",
+    mocker: MockerFixture,
+    data: dict[str, Any],
+    takes_over: bool,
+) -> None:
+    """Any key besides ``active`` makes the saver the modifier (so a legitimate
+    take-over by saving still works); a bare pause/resume does not."""
+    from superset.utils.core import override_user
+
+    schedule, author, other = _persisted_schedule(session)
+    schedule.active = not data.get("active", False)
+    session.flush()
+    mocker.patch(
+        "superset.commands.report.update.ReportScheduleDAO.find_by_id",
+        return_value=schedule,
+    )
+    _stub_all_validators(mocker)
+
+    with override_user(other):
+        UpdateReportScheduleCommand(schedule.id, data).run()
+        session.flush()
+
+    session.refresh(schedule)
+    assert schedule.changed_by == (other if takes_over else author)
+
+
+def test_edit_overwrites_a_concurrent_changed_by(
+    app_context: None, session: "Session", mocker: MockerFixture
+) -> None:
+    """The saver is stamped even when the row loaded already names someone else,
+    since the stamp is written as a SQL literal."""
+    from superset.reports.models import ReportSchedule
+    from superset.utils.core import override_user
+
+    schedule, author, other = _persisted_schedule(session)
+    session.query(ReportSchedule).update(
+        {"changed_by_fk": other.id}, synchronize_session=False
+    )
+    mocker.patch(
+        "superset.commands.report.update.ReportScheduleDAO.find_by_id",
+        return_value=schedule,
+    )
+    _stub_all_validators(mocker)
+
+    with override_user(author):
+        UpdateReportScheduleCommand(schedule.id, {"report_format": "CSV"}).run()
+        session.flush()
+
+    session.refresh(schedule)
+    assert schedule.changed_by == author

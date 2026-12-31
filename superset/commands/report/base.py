@@ -883,7 +883,13 @@ class BaseReportScheduleCommand(BaseCommand):
             ),
             run_as=self._properties.get("run_as", getattr(model, "run_as", None)),
             created_by=getattr(model, "created_by", None) if model else current_user,
-            changed_by=current_user,
+            # The saver only becomes the modifier when the save actually stamps
+            # ``changed_by`` (``UpdateReportScheduleCommand`` marks that by adding
+            # ``changed_by_fk`` to the payload). A save that merely pauses or
+            # resumes leaves the stored modifier, so check access as them.
+            changed_by=model.changed_by
+            if model and "changed_by_fk" not in self._properties
+            else current_user,
             editors=self._properties.get("editors", getattr(model, "editors", [])),
         )
         return (

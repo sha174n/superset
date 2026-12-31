@@ -24,6 +24,7 @@ from flask import current_app
 from flask_appbuilder.models.sqla import Model
 from flask_babel import gettext as _
 from marshmallow import ValidationError
+from sqlalchemy import Integer, literal
 from sqlalchemy.exc import IntegrityError
 
 from superset import db, is_feature_enabled, security_manager
@@ -445,6 +446,16 @@ class UpdateReportScheduleCommand(UpdateMixin, BaseReportScheduleCommand):
         database_id = self._properties.get("database")
 
         exceptions: list[ValidationError] = []
+
+        # ``changed_by`` decides who the schedule executes as, and the model no
+        # longer stamps it on every write. Editing the schedule makes the editor
+        # its last modifier; a payload that only toggles ``active`` (the list and
+        # dropdown pause/resume switch) authors nothing and leaves the modifier
+        # alone. A SQL literal is used so the value is part of the UPDATE even when
+        # it matches what was loaded above, since another edit may have committed
+        # in between.
+        if self._properties.keys() - {"active"}:
+            self._properties["changed_by_fk"] = literal(get_user_id(), Integer)
 
         # Change the state to not triggered when the user deactivates
         # A report that is currently in a working state. This prevents

@@ -24,6 +24,12 @@ assists people when migrating to a new version.
 
 ## Next
 
+- An alert or report's last modifier, which the `EDITOR`, `MODIFIER` and
+  `MODIFIER_EDITOR` executors resolve to, now only moves when the schedule
+  itself is edited. Pausing or resuming it, running it, deleting a user, and
+  deactivating it as a side effect of removing a dashboard tab or filter leave
+  the previous modifier in place. To take over a schedule that otherwise has
+  nobody left to run as, edit and save it.
 - [48801](https://github.com/apache/superset/pull/48801): **Breaking:** Integers
   beyond JavaScript's safe range (`9007199254740991`) nested inside array or JSON
   column values are sent as strings in chart data and SQL Lab responses, like

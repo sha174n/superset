@@ -47,7 +47,7 @@ from superset.subjects.models import report_schedule_editors, Subject
 from superset.tasks.cron_util import get_cron_description
 from superset.utils import json
 from superset.utils.backports import StrEnum
-from superset.utils.core import MediumText
+from superset.utils.core import get_user_id, MediumText
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +168,18 @@ class ReportSchedule(AuditMixinNullable, ExtraJSONMixin, Model):
         Subject,
         secondary=report_schedule_editors,
         passive_deletes=True,
+    )
+
+    # ``changed_by`` is read as the schedule's authorship by the EDITOR/MODIFIER
+    # executor resolution, so it must track who last authored the schedule's
+    # content, not merely who last wrote the row. The audit mixin stamps its
+    # ``changed_by_fk`` on every UPDATE via ``onupdate``; override it here to
+    # drop that, so incidental writes (deactivation on a dashboard save, a user
+    # deletion, execution bookkeeping) leave the executor alone. The insert
+    # ``default`` is kept, so there is no schema change. Past the insert, only
+    # ``UpdateReportScheduleCommand`` assigns a user to this column.
+    changed_by_fk = Column(
+        Integer, ForeignKey("ab_user.id"), default=get_user_id, nullable=True
     )
 
     # (Alerts/Reports) User whose credentials (RBAC, database OAuth2 tokens) are
