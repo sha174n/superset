@@ -41,6 +41,10 @@ from superset.db_engine_specs.base import (
 )
 from superset.exceptions import QueryStoppedException
 from superset.models.sql_lab import Query
+from superset.models.sql_types.backslash_string import (
+    HiveEscapedString,
+    use_string_type,
+)
 from superset.utils.core import QueryStatus
 from superset.utils.hive import (
     guard_cursor,
@@ -55,6 +59,8 @@ if TYPE_CHECKING:
     from superset.models.core import Database
 
 logger = logging.getLogger(__name__)
+
+use_string_type("impala.sqlalchemy.ImpalaDialect", HiveEscapedString)
 # Query 5543ffdf692b7d02:f78a944000000000: 3% Complete (17 out of 547)
 QUERY_PROGRESS_REGEX = re.compile(r"Query.*: (?P<query_progress>[0-9]+)%")
 

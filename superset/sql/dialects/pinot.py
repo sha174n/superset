@@ -40,10 +40,15 @@ class Pinot(MySQL):
     See: https://calcite.apache.org/javadocAggregate/org/apache/calcite/config/Lex.html#MYSQL_ANSI
     """
 
+    # A backslash is an ordinary character in Pinot, not an escape, so a string ends
+    # only at its closing quote and the regenerated SQL reproduces it exactly.
+    UNESCAPED_SEQUENCES: dict[str, str] = {}
+    ESCAPED_SEQUENCES: dict[str, str] = {}
+
     class Tokenizer(MySQL.Tokenizer):
         QUOTES = ["'"]  # Only single quotes for strings
         IDENTIFIERS = ['"', "`"]  # Backticks and double quotes for identifiers
-        STRING_ESCAPES = ["'", "\\"]  # Remove double quote from string escapes
+        STRING_ESCAPES = ["'"]  # A quote is escaped by doubling it, nothing else
         KEYWORDS = {
             **MySQL.Tokenizer.KEYWORDS,
             "STRING": TokenType.TEXT,

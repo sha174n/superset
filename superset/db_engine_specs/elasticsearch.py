@@ -31,12 +31,19 @@ from superset.db_engine_specs.exceptions import (
     SupersetDBAPIOperationalError,
     SupersetDBAPIProgrammingError,
 )
+from superset.models.sql_types.backslash_string import (
+    BackslashEscapedString,
+    use_string_type,
+)
 from superset.utils.core import GenericDataType
 
 if TYPE_CHECKING:
     from superset.models.core import Database
 
 logger = logging.getLogger()
+
+# OpenSearch only: Elasticsearch reads a backslash as itself
+use_string_type("es.opendistro.sqlalchemy.ESDialect", BackslashEscapedString)
 
 # Elasticsearch/OpenSearch field types that the default column type mappings
 # do not recognize. DOUBLE, FLOAT, INTEGER, LONG, BOOLEAN and DATETIME are

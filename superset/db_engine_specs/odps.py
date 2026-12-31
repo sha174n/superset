@@ -37,6 +37,10 @@ from superset.db_engine_specs.base import (
     BasicParametersMixin,
     DatabaseCategory,
 )
+from superset.models.sql_types.backslash_string import (
+    HiveEscapedString,
+    use_string_type,
+)
 from superset.sql.parse import Partition, SQLScript, Table
 from superset.superset_typing import ResultSetColumnType
 
@@ -44,6 +48,8 @@ if TYPE_CHECKING:
     from superset.models.core import Database
 
 logger = logging.getLogger(__name__)
+
+use_string_type("odps.sqlalchemy_odps.ODPSDialect", HiveEscapedString)
 
 
 class OdpsBaseEngineSpec(BaseEngineSpec):

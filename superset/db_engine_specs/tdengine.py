@@ -22,6 +22,12 @@ from urllib import parse
 from sqlalchemy.engine.url import make_url, URL  # noqa: F401
 
 from superset.db_engine_specs.base import BaseEngineSpec, DatabaseCategory
+from superset.models.sql_types.backslash_string import (
+    BackslashEscapedString,
+    use_string_type,
+)
+
+use_string_type("taosws.sqlalchemy.TaosWsDialect", BackslashEscapedString)
 
 
 class TDengineEngineSpec(BaseEngineSpec):

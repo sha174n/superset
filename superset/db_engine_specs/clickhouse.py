@@ -49,6 +49,10 @@ from superset.db_engine_specs.base import (
 from superset.db_engine_specs.exceptions import SupersetDBAPIDatabaseError
 from superset.errors import ErrorLevel, SupersetError, SupersetErrorType
 from superset.extensions import cache_manager
+from superset.models.sql_types.backslash_string import (
+    BackslashEscapedString,
+    use_string_type,
+)
 from superset.superset_typing import ResultSetColumnType
 from superset.utils.core import GenericDataType, get_query_log_comment
 from superset.utils.network import is_hostname_valid, is_port_open
@@ -60,6 +64,11 @@ if TYPE_CHECKING:
     from superset.models.sql_lab import Query
 
 logger = logging.getLogger(__name__)
+
+# clickhouse-connect escapes backslashes itself, the older driver doesn't
+use_string_type(
+    "clickhouse_sqlalchemy.drivers.base.ClickHouseDialect", BackslashEscapedString
+)
 
 
 class ClickHouseQueryStoppedBeforeDispatchError(Exception):

@@ -17,6 +17,7 @@
 
 import pytest
 import sqlglot
+from sqlglot import exp
 
 from superset.sql.dialects.pinot import Pinot
 
@@ -127,16 +128,26 @@ WHERE
     )
 
 
-def test_string_with_backslash_escape() -> None:
+@pytest.mark.parametrize(
+    "literal, value",
+    [
+        (r"'C:\Users\John'", r"C:\Users\John"),
+        (r"'C:\\Users\\John'", r"C:\\Users\\John"),
+        (r"'\n'", r"\n"),
+        ("'x\\'", "x\\"),
+        (r"'x\'' y'", r"x\' y"),
+    ],
+)
+def test_backslash_is_an_ordinary_character(literal: str, value: str) -> None:
     """
-    Test string literals with backslash escapes.
+    Pinot has no backslash escapes, so a backslash can't keep a string open and the
+    regenerated SQL has the same string.
     """
-    sql = r"SELECT * FROM users WHERE path = 'C:\\Users\\John'"
+    sql = f"SELECT * FROM users WHERE path = {literal} AND name = 'John'"  # noqa: S608
     ast = sqlglot.parse_one(sql, Pinot)
 
-    generated = Pinot().generate(expression=ast, pretty=True)
-    assert "WHERE" in generated
-    assert "path" in generated
+    assert [node.this for node in ast.find_all(exp.Literal)] == [value, "John"]
+    assert Pinot().generate(expression=ast) == sql
 
 
 @pytest.mark.parametrize(

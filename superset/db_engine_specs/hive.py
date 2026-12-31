@@ -52,6 +52,10 @@ from superset.db_engine_specs.presto import PrestoEngineSpec
 from superset.exceptions import SupersetException
 from superset.extensions import cache_manager
 from superset.models.sql_lab import Query
+from superset.models.sql_types.backslash_string import (
+    HiveEscapedString,
+    use_string_type,
+)
 from superset.sql.parse import Table
 from superset.superset_typing import ResultSetColumnType
 from superset.utils.hive import (
@@ -66,6 +70,9 @@ if TYPE_CHECKING:
     from superset.models.core import Database
 
 logger = logging.getLogger(__name__)
+
+# also the dialect for Spark SQL
+use_string_type("pyhive.sqlalchemy_hive.HiveDialect", HiveEscapedString)
 
 
 def upload_to_s3(filename: str, upload_prefix: str, table: Table) -> str:

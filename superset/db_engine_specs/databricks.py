@@ -50,6 +50,7 @@ from superset.db_engine_specs.hive import HiveEngineSpec, SparkSqlBooleanEqualit
 from superset.errors import ErrorLevel, SupersetError, SupersetErrorType
 from superset.exceptions import OAuth2Error, SupersetTimeoutException
 from superset.models.sql_lab import Query
+from superset.models.sql_types.backslash_string import HiveEscapedString
 from superset.utils import json
 from superset.utils.core import get_user_agent, QuerySource, QueryStatus
 from superset.utils.network import is_hostname_valid, is_port_open
@@ -140,8 +141,7 @@ def monkeypatch_dialect() -> None:
     sqlalchemy-databricks. The supported databricks-sqlalchemy dialect defines its
     own colspecs and escaping; it is not a target of this patch.
 
-    A dialect-aware string type preserves ordinary Hive literal handling while
-    applying backslash escaping to Hive-based Databricks dialects.
+    Other Hive-based dialects keep the escaping that ``hive.py`` gives them.
 
     PyHive's HiveDialect does not define ``colspecs``, so ``HiveDialect.colspecs`` is
     SQLAlchemy's ``DefaultDialect.colspecs`` dict, shared by every dialect that does
@@ -161,7 +161,7 @@ def monkeypatch_dialect() -> None:
             ) -> Callable[[Any], str]:
                 if dialect.__class__.__name__ == "DatabricksDialect":
                     return DatabricksStringType().literal_processor(dialect)
-                return super().literal_processor(dialect)
+                return HiveEscapedString().literal_processor(dialect)
 
         # Copy, never write to the shared parent dict. Enum is a String subclass;
         # map it to itself so it is not adapted to the decorator, which cannot
