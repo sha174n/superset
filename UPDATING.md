@@ -114,6 +114,13 @@ assists people when migrating to a new version.
   previews carry a warning instead of an image, and each such answer is logged
   at `WARNING`.
 
+- Chart queries on DuckDB, MotherDuck and SQLite-based databases (Google Sheets,
+  Shillelagh, the meta database and Cloudflare D1 included) now apply their
+  row-level filters in a derived table, `FROM (SELECT * FROM t WHERE <filters>) AS t`.
+  This only affects users a row-level filter applies to: their Custom SQL columns
+  can no longer reference pseudo-columns that `SELECT *` omits (`rowid`) or
+  schema-qualified columns (`schema.t.col`), while `t.col` still works. Output
+  column names are unchanged.
 - Charts backed by schema-less virtual datasets or SQL queries gain a cache-key
   entry for the resolved schema, even when no row-level security rule applies.
   Affected charts are recomputed once after upgrading; subsequent requests reuse

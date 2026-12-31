@@ -86,7 +86,7 @@ from sqlalchemy.sql.elements import (
     TextClause,
 )
 from sqlalchemy.sql.expression import Label, Select, TextAsFrom
-from sqlalchemy.sql.selectable import Alias, TableClause
+from sqlalchemy.sql.selectable import Alias, Subquery, TableClause
 from sqlalchemy_utils import UUIDType
 
 from superset import db, is_feature_enabled, security_manager
@@ -2544,6 +2544,32 @@ class ExploreMixin:  # pylint: disable=too-many-public-methods
         # as it exists in the BaseDatasource and is not applicable
         # for datasources of type query
         return []
+
+    def apply_row_level_filters(
+        self,
+        tbl: Union[TableClause, Alias],
+        template_processor: Optional[BaseTemplateProcessor] = None,
+    ) -> tuple[Union[TableClause, Alias, Subquery], list[TextClause]]:
+        """
+        Return the FROM object to query and the row-level filters its WHERE needs.
+
+        The row-level filters are normally returned so the caller can add them to
+        the outer query's WHERE. On some engines (e.g. DuckDB, SQLite) a word in
+        WHERE is matched against the SELECT aliases of that query before it is
+        given its built-in meaning, so a column selected as ``d AS "current_date"``
+        would turn the clause ``d <= current_date`` into ``d <= d``. For those
+        engines the filters are applied inside a derived table that keeps the name
+        of ``tbl`` -- ``FROM (SELECT * FROM tbl WHERE <filters>) AS tbl``, the same
+        shape SQL Lab produces -- where no alias of the surrounding query is
+        visible, and nothing is left for the caller to add. Output column names and
+        ``tbl.col`` references are unchanged.
+        """
+        rls_filters = self.get_sqla_row_level_filters(template_processor)
+        if not rls_filters or not self.db_engine_spec.apply_rls_in_derived_table:
+            return tbl, rls_filters
+
+        derived = sa.select(sa.text("*")).select_from(tbl).where(and_(*rls_filters))
+        return derived.subquery(tbl.name), []
 
     def _resolve_denylist_schema(
         self,
@@ -7509,6 +7535,7 @@ class ExploreMixin:  # pylint: disable=too-many-public-methods
         target_col = cols[column_name_]
         tp = self.get_template_processor()
         tbl, cte = self.get_from_clause(tp)
+        tbl, rls_filters = self.apply_row_level_filters(tbl, tp)
 
         db_engine_spec = self.database.db_engine_spec
         value_expr = target_col.get_sqla_col(template_processor=tp)
@@ -7544,7 +7571,6 @@ class ExploreMixin:  # pylint: disable=too-many-public-methods
 
         qry = self._where_time_window(qry, time_window, cols, tp)
 
-        rls_filters = self.get_sqla_row_level_filters(template_processor=tp)
         if rls_filters:
             qry = qry.where(and_(*rls_filters))
 
@@ -9148,7 +9174,8 @@ class ExploreMixin:  # pylint: disable=too-many-public-methods
                 # col_obj is None and sqla_col is None - column not found!
                 # Silently skip - this can happen for removed columns or invalid filters
                 pass
-        where_clause_and += self.get_sqla_row_level_filters(template_processor)
+        tbl, rls_filters = self.apply_row_level_filters(tbl, template_processor)
+        where_clause_and += rls_filters
         if extras:
             where = extras.get("where")
             if where:

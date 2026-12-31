@@ -314,6 +314,7 @@ class DuckDBEngineSpec(DuckDBParametersMixin, BaseEngineSpec):
 
     sqlalchemy_uri_placeholder = "duckdb:////path/to/duck.db"
     supports_multivalues_insert = True
+    apply_rls_in_derived_table = True
 
     # Verified against a live duckdb instance (in-process, no server needed),
     # including under GROUPING SETS: the grand total correctly reflects every

@@ -52,6 +52,7 @@ class SqliteEngineSpec(BaseEngineSpec):
     disable_ssh_tunneling = True
     supports_multivalues_insert = True
     supports_temporal_column_shift = True
+    apply_rls_in_derived_table = True
 
     metadata = {
         "description": "SQLite is a self-contained, serverless SQL database engine.",

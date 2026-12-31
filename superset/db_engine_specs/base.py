@@ -462,6 +462,11 @@ class BaseEngineSpec:  # pylint: disable=too-many-public-methods
                                        source column of the same name in every
                                        clause (WHERE, GROUP BY, HAVING, ORDER
                                        BY), so such aliases must be renamed.
+        apply_rls_in_derived_table:    Whether chart queries must apply their
+                                       row-level filters inside a derived table,
+                                       because in the query's own WHERE a SELECT
+                                       alias can take over a keyword or a
+                                       double-quoted string referenced there.
     """
 
     engine_name: str | None = None  # for user messages, overridden in child classes
@@ -732,6 +737,13 @@ class BaseEngineSpec:  # pylint: disable=too-many-public-methods
     # (ClickHouse). An alias such as `DATE_TRUNC(ts) AS ts` then changes what the
     # query's other clauses read, so chart queries rename it.
     select_alias_shadows_source_column = False
+
+    # Whether a word in WHERE that names no column is resolved to a SELECT alias
+    # before the engine's built-in meaning for it (`current_date` on DuckDB,
+    # `TRUE` and double-quoted strings on SQLite). A column label could then
+    # change what a row-level filter means, so chart queries on such engines
+    # apply those filters in a derived table the request's aliases cannot reach.
+    apply_rls_in_derived_table = False
 
     # Whether ORDER BY clause must appear in SELECT
     # if True, then it doesn't have to.
