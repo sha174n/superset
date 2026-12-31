@@ -24,6 +24,15 @@ assists people when migrating to a new version.
 
 ## Next
 
+- PostgreSQL connections (including the Aurora PostgreSQL, CockroachDB, Greenplum,
+  Materialize and RisingWave engines that inherit its behavior) only open the
+  database they are configured for. A catalog that names a different database is
+  refused unless "Allow changing catalogs" (`allow_multi_catalog`) is enabled, so
+  the catalog is now enforced consistently across SQL Lab, dataset creation
+  (including a catalog derived from a `database.schema.table` reference), metadata
+  requests and chart queries, matching what dataset update and import already did.
+  Existing datasets or saved queries bound to another catalog stop running until
+  the option is enabled or they are moved to a connection for that database.
 - [48801](https://github.com/apache/superset/pull/48801): **Breaking:** Integers
   beyond JavaScript's safe range (`9007199254740991`) nested inside array or JSON
   column values are sent as strings in chart data and SQL Lab responses, like

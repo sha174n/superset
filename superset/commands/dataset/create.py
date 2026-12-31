@@ -31,6 +31,7 @@ from superset.commands.dataset.exceptions import (
     DatasetInvalidError,
     DatasetSoftDeletedTwinExistsError,
     DatasetSqlRenderValidationError,
+    MultiCatalogDisabledValidationError,
     TableNotFoundValidationError,
     TEMPLATE_RENDER_ERRORS,
     TemplateParamsInvalidValidationError,
@@ -170,6 +171,12 @@ class CreateDatasetCommand(CreateMixin, BaseCommand):
                 properties["schema"] = schema
                 if derived_catalog is not None:
                     catalog = properties["catalog"] = derived_catalog
+
+            if not database.db_engine_spec.allows_catalog(database, catalog):
+                # Every later check connects to this catalog, so stop here, the
+                # same way an update to a disallowed catalog is refused.
+                exceptions.append(MultiCatalogDisabledValidationError())
+                raise DatasetInvalidError(exceptions=exceptions)
 
             table = Table(table_name, schema, catalog)
 

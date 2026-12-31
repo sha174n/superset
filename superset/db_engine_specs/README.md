@@ -1300,6 +1300,8 @@ If the database supports catalogs, then the DB engine spec should have the `supp
 
 Superset support for multiple catalogs. Since, in general, a given SQLAlchemy URI connects only to a single catalog, it requires DB engine specs to implement the `adjust_engine_params` method to rewrite the URL to connect to a different catalog, similar to how dynamic schemas work. Additionally, DB engine specs should also implement the `get_catalog_names` method, so that users can browse the available catalogs.
 
+When the catalog is what a connection logs in to (for example, the database in Postgres), the DB engine spec should also implement `allows_catalog` and enforce it in `get_catalog_for_connection`, so that a connection stays on its configured catalog unless `allow_multi_catalog` is enabled.
+
 ### SSH tunneling
 
 Superset can connect to databases via an SSH tunnel. For databases where this doesn't make sense (eg, SQLite or BigQuery) the DB engine spec should have `disable_ssh_tunneling` set to true.

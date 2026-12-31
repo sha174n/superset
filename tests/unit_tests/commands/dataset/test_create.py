@@ -25,6 +25,7 @@ from superset.commands.dataset.create import CreateDatasetCommand
 from superset.commands.dataset.exceptions import (
     DatasetInvalidError,
     DatasetSqlRenderValidationError,
+    MultiCatalogDisabledValidationError,
     TemplateParamsInvalidValidationError,
 )
 from superset.db_engine_specs.exceptions import SupersetDBAPIConnectionError
@@ -270,6 +271,63 @@ def test_create_dataset_derives_catalog_and_schema() -> None:
 
     assert properties["schema"] == "sales"
     assert properties["catalog"] == "prod"
+
+
+@pytest.mark.parametrize(
+    "properties",
+    [
+        {"catalog": "prod"},
+        {"catalog": "prod", "sql": "select * from orders"},
+        {"sql": "select * from prod.sales.orders"},
+        {"catalog": "dev", "sql": "select * from prod.sales.orders"},
+    ],
+)
+def test_create_dataset_rejects_disallowed_catalog(
+    mocker: MockerFixture,
+    properties: dict[str, str],
+) -> None:
+    """A catalog the connection does not allow is refused, submitted or derived."""
+    dao = mocker.patch("superset.commands.dataset.create.DatasetDAO")
+    dao.get_database_by_id.return_value = Database(
+        database_name="postgres",
+        sqlalchemy_uri="postgresql://user@host/dev",
+    )
+
+    command = CreateDatasetCommand(
+        {"database": 1, "schema": "public", "table_name": "orders", **properties}
+    )
+    with pytest.raises(DatasetInvalidError) as excinfo:
+        command.validate()
+
+    assert [type(ex) for ex in excinfo.value._exceptions] == [
+        MultiCatalogDisabledValidationError
+    ]
+    # The refusal happens before anything that would connect to the catalog.
+    dao.validate_table_exists.assert_not_called()
+
+
+def test_create_dataset_allows_own_catalog(mocker: MockerFixture) -> None:
+    """The connection's own database is accepted, submitted or derived."""
+    dao = mocker.patch("superset.commands.dataset.create.DatasetDAO")
+    dao.get_database_by_id.return_value = Database(
+        database_name="postgres",
+        sqlalchemy_uri="postgresql://user@host/dev",
+    )
+    dao.validate_uniqueness.return_value = True
+    mocker.patch("superset.commands.dataset.create.security_manager.raise_for_access")
+    mocker.patch("superset.commands.dataset.create.populate_subjects")
+
+    command = CreateDatasetCommand(
+        {
+            "database": 1,
+            "schema": "public",
+            "table_name": "orders",
+            "catalog": "dev",
+            "sql": "select * from orders",
+        }
+    )
+    properties = command._validated_properties()  # noqa: SLF001
+    assert properties["catalog"] == "dev"
 
 
 def test_create_dataset_invalid_sql_parse_error() -> None:

@@ -2648,6 +2648,23 @@ class BaseEngineSpec:  # pylint: disable=too-many-public-methods
         ]
 
     @classmethod
+    def allows_catalog(  # pylint: disable=unused-argument
+        cls,
+        database: Database,
+        catalog: str | None,
+    ) -> bool:
+        """
+        Return whether a connection may be opened for the selected catalog.
+
+        For engines where the catalog is just a qualifier inside a session that
+        can already reach every catalog, any catalog is fine, so the default is
+        ``True``. Engines where the catalog is what the session logs in to (eg,
+        the database in Postgres) override this to confine a connection to its
+        configured catalog unless ``allow_multi_catalog`` is enabled.
+        """
+        return True
+
+    @classmethod
     def get_catalog_for_connection(  # pylint: disable=unused-argument
         cls,
         database: Database,

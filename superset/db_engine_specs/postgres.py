@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 from collections.abc import Callable, Collection
 from datetime import datetime
@@ -1087,6 +1088,81 @@ class PostgresEngineSpec(BasicParametersMixin, PostgresBaseEngineSpec):
                     level=ErrorLevel.ERROR,
                 )
             )
+
+    @classmethod
+    def get_catalog_from_engine_params(
+        cls,
+        sqlalchemy_uri: URL,
+        connect_args: dict[str, Any],
+    ) -> str | None:
+        """
+        Return the database a session logs in to, when it is statically known.
+
+        ``connect_args`` win over the URI query string, which wins over the URI
+        path. When none of them names a database, libpq reads a service file,
+        then ``PGDATABASE``, and finally falls back to the user name; this mirrors
+        that order so that a URI which leaves the database implicit still resolves
+        to the catalog the connection actually opens. A service file is opaque to
+        us, so ``None`` is returned when one is in play.
+        """
+        params = {**sqlalchemy_uri.query, **connect_args}
+        if database := (
+            params.get("dbname") or params.get("database") or sqlalchemy_uri.database
+        ):
+            return database
+        if "service" in params or "PGSERVICE" in os.environ:
+            return None
+        return (
+            os.environ.get("PGDATABASE")
+            or params.get("user")
+            or sqlalchemy_uri.username
+        )
+
+    @classmethod
+    def allows_catalog(cls, database: Database, catalog: str | None) -> bool:
+        """
+        Accept only the connection's own database, unless multi-catalog is enabled.
+
+        The catalog is the database a session logs in to, so a different one would
+        point the stored credentials at a database the connection was not set up
+        for. The configured database is resolved without connecting.
+        """
+        if (
+            not catalog
+            or database.allow_multi_catalog
+            or catalog == database.get_default_catalog()
+        ):
+            return True
+
+        connect_args = database.get_extra().get("engine_params", {}).get("connect_args")
+        return catalog == cls.get_catalog_from_engine_params(
+            database.url_object, dict(connect_args or {})
+        )
+
+    @classmethod
+    def get_catalog_for_connection(  # pylint: disable=unused-argument
+        cls,
+        database: Database,
+        uri: URL,
+        catalog: str | None,
+    ) -> str | None:
+        """
+        Keep a connection on its configured database unless multi-catalog is on.
+        """
+        if not cls.allows_catalog(database, catalog):
+            raise SupersetSecurityException(
+                SupersetError(
+                    error_type=SupersetErrorType.DATABASE_SECURITY_ACCESS_ERROR,
+                    message=__(
+                        "Only the default catalog is supported for this connection"
+                    ),
+                    level=ErrorLevel.ERROR,
+                )
+            )
+
+        # With multi-catalog off the only accepted catalog is the configured one,
+        # so there is nothing to rewrite in the URI.
+        return catalog if database.allow_multi_catalog else None
 
     @classmethod
     def adjust_engine_params(

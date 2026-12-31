@@ -465,6 +465,90 @@ def test_get_default_catalog() -> None:
 
 
 @pytest.mark.parametrize(
+    "uri,connect_args,env,expected",
+    [
+        ("postgresql://user@host/dev", {}, {"PGDATABASE": "env"}, "dev"),
+        ("postgresql://user@host/dev?dbname=query", {}, {}, "query"),
+        ("postgresql://user@host/dev?dbname=query", {"dbname": "args"}, {}, "args"),
+        ("postgresql://user@host", {"database": "args"}, {}, "args"),
+        ("postgresql://user@host/", {}, {}, "user"),
+        ("postgresql://user@host", {"user": "args"}, {}, "args"),
+        ("postgresql://user@host", {}, {"PGDATABASE": "env"}, "env"),
+        ("postgresql://user@host?service=dev", {}, {}, None),
+        ("postgresql://user@host", {}, {"PGSERVICE": "dev"}, None),
+    ],
+)
+def test_get_catalog_from_engine_params(
+    mocker: MockerFixture,
+    uri: str,
+    connect_args: dict[str, Any],
+    env: dict[str, str],
+    expected: Optional[str],
+) -> None:
+    """The configured database is resolved without connecting."""
+    mocker.patch.dict("os.environ", env, clear=True)
+    assert spec.get_catalog_from_engine_params(make_url(uri), connect_args) == expected
+
+
+@pytest.mark.parametrize(
+    "catalog,allow_multi_catalog,expected",
+    [
+        # No catalog, or the connection's own database: always fine.
+        (None, False, True),
+        ("dev", False, True),
+        ("dev", True, True),
+        # A different database is only reachable with multi-catalog enabled.
+        ("other", False, False),
+        ("other", True, True),
+    ],
+)
+def test_allows_catalog(
+    catalog: Optional[str],
+    allow_multi_catalog: bool,
+    expected: bool,
+) -> None:
+    """Only the configured database is allowed unless multi-catalog is on."""
+    from superset.models.core import Database
+
+    database = Database(
+        database_name="postgres",
+        sqlalchemy_uri="postgresql://user:password@host:5432/dev",
+    )
+    if allow_multi_catalog:
+        database.extra = '{"allow_multi_catalog": true}'
+
+    assert spec.allows_catalog(database, catalog) is expected
+
+
+def test_get_catalog_for_connection_refuses_foreign_catalog() -> None:
+    """A foreign catalog is refused and the URI is never rewritten to it."""
+    from superset.models.core import Database
+
+    database = Database(
+        database_name="postgres",
+        sqlalchemy_uri="postgresql://user:password@host:5432/dev",
+    )
+    uri = database.url_object
+
+    # The configured database passes, but is not rewritten into the URI since
+    # multi-catalog is off (nothing to change).
+    assert spec.get_catalog_for_connection(database, uri, "dev") is None
+    assert spec.get_catalog_for_connection(database, uri, None) is None
+
+    # A different database is refused outright.
+    with pytest.raises(SupersetSecurityException) as excinfo:
+        spec.get_catalog_for_connection(database, uri, "other")
+    assert (
+        excinfo.value.error.error_type
+        == SupersetErrorType.DATABASE_SECURITY_ACCESS_ERROR
+    )
+
+    # With multi-catalog enabled the selected catalog is passed through.
+    database.extra = '{"allow_multi_catalog": true}'
+    assert spec.get_catalog_for_connection(database, uri, "other") == "other"
+
+
+@pytest.mark.parametrize(
     "time_grain,expected_result",
     [
         ("PT1S", "DATE_TRUNC('second', col)"),
