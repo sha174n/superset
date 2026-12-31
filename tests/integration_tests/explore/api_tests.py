@@ -97,6 +97,65 @@ def assert_slice(result, chart_id, dataset_id):
     assert slice["form_data"]["viz_type"] == "big_number"
 
 
+@pytest.mark.usefixtures("load_world_bank_dashboard_with_slices")
+def test_get_metadata_dashboards_filtered_by_access(test_client, login_as):
+    """Explore metadata must only list the chart's dashboards the caller can
+    read; an authorized user still sees every membership."""
+    from superset import security_manager
+    from superset.models.dashboard import Dashboard
+    from tests.integration_tests.base_tests import subjects_from_users
+
+    admin = security_manager.find_user("admin")
+    gamma = security_manager.find_user("gamma")
+    datasource = (
+        db.session.query(SqlaTable).filter_by(table_name="wb_health_population").one()
+    )
+    chart = Slice(
+        slice_name="explore access chart",
+        datasource_id=datasource.id,
+        datasource_type=datasource.type,
+        datasource_name=datasource.name,
+        editors=subjects_from_users([gamma]),
+    )
+    db.session.add(chart)
+
+    accessible = Dashboard()
+    accessible.dashboard_title = "Explore Accessible"
+    accessible.slug = "explore_accessible"
+    accessible.editors = subjects_from_users([gamma])
+    accessible.slices = [chart]
+    accessible.published = False
+    db.session.add(accessible)
+
+    hidden = Dashboard()
+    hidden.dashboard_title = "Explore Hidden"
+    hidden.slug = "explore_hidden"
+    hidden.editors = subjects_from_users([admin])
+    hidden.slices = [chart]
+    hidden.published = False
+    db.session.add(hidden)
+    db.session.commit()
+    accessible_id, hidden_id, chart_id = accessible.id, hidden.id, chart.id
+
+    login_as("admin")
+    resp = test_client.get(f"api/v1/explore/?slice_id={chart_id}")
+    assert resp.status_code == 200
+    admin_md = json.loads(resp.data.decode("utf-8"))["result"]["metadata"]
+    assert {d["id"] for d in admin_md["dashboards"]} == {accessible_id, hidden_id}
+
+    test_client.get("/logout/")
+    login_as("gamma")
+    resp = test_client.get(f"api/v1/explore/?slice_id={chart_id}")
+    assert resp.status_code == 200
+    gamma_md = json.loads(resp.data.decode("utf-8"))["result"]["metadata"]
+    assert {d["id"] for d in gamma_md["dashboards"]} == {accessible_id}
+
+    db.session.delete(accessible)
+    db.session.delete(hidden)
+    db.session.delete(chart)
+    db.session.commit()
+
+
 def test_no_params_provided(test_client, login_as_admin):
     resp = test_client.get("api/v1/explore/")  # noqa: F541
     assert resp.status_code == 200

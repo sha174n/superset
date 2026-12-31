@@ -570,6 +570,22 @@ class ChartRestApi(SoftDeleteApiMixin, BaseSupersetModelRestApi):
         try:
             dash = ChartDAO.get_by_id_or_uuid(id_or_uuid)
             result = self.chart_get_response_schema.dump(dash)
+            if result.get("dashboards"):
+                # Serialize only the memberships whose dashboard the caller can
+                # read, applying the same access filter the related-objects
+                # endpoints use for the chart's other related entities. The
+                # access decision runs against the already-loaded relationship
+                # objects rather than re-fetching by id.
+                accessible_dashboard_ids = {
+                    dashboard.id
+                    for dashboard in dash.dashboards
+                    if security_manager.can_access_dashboard(dashboard)
+                }
+                result["dashboards"] = [
+                    dashboard
+                    for dashboard in result["dashboards"]
+                    if dashboard.get("id") in accessible_dashboard_ids
+                ]
             if resolver := current_app.config.get("EXTRA_OWNERS_RESOLVER"):
                 result["extra_owners"] = resolver(dash)
             attach_extra_editors(result, dash)
@@ -585,9 +601,52 @@ class ChartRestApi(SoftDeleteApiMixin, BaseSupersetModelRestApi):
         """Attach extra editors and optionally accessible archived dashboards."""
         super().pre_get_list(data)
         attach_extra_editors_to_rows(data, Slice)
+        self._filter_live_dashboards_by_access(data)
         fields = _include_archived_dashboards.get()
         if fields and is_feature_enabled("SOFT_DELETE"):
             self._append_archived_dashboards(data, fields)
+
+    @staticmethod
+    def _filter_live_dashboards_by_access(data: dict[str, Any]) -> None:
+        """Keep only the serialized dashboards the caller can read.
+
+        FAB serializes each chart's ``dashboards`` relationship directly, so
+        the nested memberships reach the response without the access filter the
+        related-objects endpoints apply to a chart's other related entities.
+        Resolve the accessible dashboard ids per chart through
+        ``DashboardAccessFilter`` (the same filter the list endpoint applies to
+        standalone dashboards) and drop the rest, mirroring the archived-
+        dashboard pass below. The filter is a no-op for principals with blanket
+        dashboard access.
+        """
+        rows: list[dict[str, Any]] = data.get("result", [])
+        ids: list[int] = data.get("ids", [])
+        eligible_rows = [
+            (row, row_id)
+            for row, row_id in zip(rows, ids, strict=False)
+            if row.get("dashboards")
+        ]
+        if not eligible_rows:
+            return
+        query = (
+            db.session.query(dashboard_slices.c.slice_id, Dashboard.id)
+            .select_from(dashboard_slices)
+            .join(Dashboard, Dashboard.id == dashboard_slices.c.dashboard_id)
+            .filter(
+                dashboard_slices.c.slice_id.in_([row_id for _, row_id in eligible_rows])
+            )
+        )
+        query = DashboardAccessFilter("id", SQLAInterface(Dashboard)).apply(query, None)
+        accessible: dict[int, set[int]] = {}
+        for slice_id, dashboard_id in query.all():
+            accessible.setdefault(slice_id, set()).add(dashboard_id)
+        for row, row_id in eligible_rows:
+            allowed = accessible.get(row_id, set())
+            row["dashboards"] = [
+                dashboard
+                for dashboard in row["dashboards"]
+                if dashboard.get("id") in allowed
+            ]
 
     def _response_columns(self, args: dict[str, Any]) -> list[str]:
         """List columns FAB will serialize for this request.

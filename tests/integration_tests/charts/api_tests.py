@@ -2096,6 +2096,98 @@ class TestChartApi(ApiEditorsTestCaseMixin, InsertChartMixin, SupersetTestCase):
             }
         ]
 
+    def _chart_on_two_dashboards(self, admin, gamma):
+        """Insert a chart readable by ``gamma`` that belongs to one dashboard
+        ``gamma`` can read and one it cannot. Returns
+        ``(chart, accessible_dashboard, hidden_dashboard)``."""
+        chart = self.insert_chart("chart shared with gamma", [gamma.id], 1)
+
+        accessible_dashboard = Dashboard()
+        accessible_dashboard.dashboard_title = "Accessible Dashboard"
+        accessible_dashboard.slug = "accessible_dashboard"
+        accessible_dashboard.editors = subjects_from_users([gamma])
+        accessible_dashboard.slices = [chart]
+        accessible_dashboard.published = False
+        db.session.add(accessible_dashboard)
+
+        hidden_dashboard = Dashboard()
+        hidden_dashboard.dashboard_title = "Hidden Dashboard"
+        hidden_dashboard.slug = "hidden_dashboard"
+        hidden_dashboard.editors = subjects_from_users([admin])
+        hidden_dashboard.slices = [chart]
+        hidden_dashboard.published = False
+        db.session.add(hidden_dashboard)
+        db.session.commit()
+
+        return chart, accessible_dashboard, hidden_dashboard
+
+    @pytest.mark.usefixtures("load_energy_table_with_slice")
+    def test_get_chart_dashboards_omits_inaccessible_for_ordinary_user(self):
+        """
+        Chart API: A non-guest user who can read a chart must only receive, in
+        the chart's serialized ``dashboards``, the memberships whose dashboard
+        they can read; an authorized user still receives every membership.
+        """
+        admin = self.get_user("admin")
+        gamma = self.get_user("gamma")
+        chart, accessible, hidden = self._chart_on_two_dashboards(admin, gamma)
+        accessible_id, hidden_id = accessible.id, hidden.id
+
+        self.login(ADMIN_USERNAME)
+        rv = self.get_assert_metric(f"api/v1/chart/{chart.id}", "get")
+        assert rv.status_code == 200
+        admin_dashboards = json.loads(rv.data.decode("utf-8"))["result"]["dashboards"]
+        assert {d["id"] for d in admin_dashboards} == {accessible_id, hidden_id}
+
+        self.logout()
+        self.login(GAMMA_USERNAME)
+        rv = self.get_assert_metric(f"api/v1/chart/{chart.id}", "get")
+        assert rv.status_code == 200
+        gamma_dashboards = json.loads(rv.data.decode("utf-8"))["result"]["dashboards"]
+        assert {d["id"] for d in gamma_dashboards} == {accessible_id}
+
+        db.session.delete(accessible)
+        db.session.delete(hidden)
+        db.session.delete(chart)
+        db.session.commit()
+
+    @pytest.mark.usefixtures("load_energy_table_with_slice")
+    def test_get_charts_dashboards_omits_inaccessible_for_ordinary_user(self):
+        """
+        Chart API: The chart list must apply the same per-dashboard access
+        filter to each chart's serialized ``dashboards``.
+        """
+        admin = self.get_user("admin")
+        gamma = self.get_user("gamma")
+        chart, accessible, hidden = self._chart_on_two_dashboards(admin, gamma)
+        accessible_id, hidden_id = accessible.id, hidden.id
+
+        arguments = {
+            "filters": [{"col": "slice_name", "opr": "eq", "value": chart.slice_name}]
+        }
+        uri = f"api/v1/chart/?q={rison.dumps(arguments)}"
+
+        self.login(ADMIN_USERNAME)
+        rv = self.get_assert_metric(uri, "get_list")
+        assert rv.status_code == 200
+        admin_rows = json.loads(rv.data.decode("utf-8"))["result"]
+        assert {d["id"] for d in admin_rows[0]["dashboards"]} == {
+            accessible_id,
+            hidden_id,
+        }
+
+        self.logout()
+        self.login(GAMMA_USERNAME)
+        rv = self.get_assert_metric(uri, "get_list")
+        assert rv.status_code == 200
+        gamma_rows = json.loads(rv.data.decode("utf-8"))["result"]
+        assert {d["id"] for d in gamma_rows[0]["dashboards"]} == {accessible_id}
+
+        db.session.delete(accessible)
+        db.session.delete(hidden)
+        db.session.delete(chart)
+        db.session.commit()
+
     @pytest.mark.usefixtures("load_energy_table_with_slice", "add_dashboard_to_chart")
     def test_get_charts_dashboard_filter(self):
         """

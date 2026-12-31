@@ -251,6 +251,7 @@ class GetExploreCommand(BaseCommand, ABC):
                 "dashboards": [
                     {"id": dashboard.id, "dashboard_title": dashboard.dashboard_title}
                     for dashboard in slc.dashboards
+                    if security_manager.can_access_dashboard(dashboard)
                 ],
             }
             if slc.created_by:
